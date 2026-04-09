@@ -1,0 +1,102 @@
+# 1. INSTALAÇÃO E CARREGAMENTO DE PACOTES (ROBUSTO)
+pacotes <- c("readxl", "tidyverse", "prophet", "FactoMineR", "factoextra", "ggthemes", "patchwork", "lubridate")
+if(sum(as.numeric(!pacotes %in% installed.packages())) != 0){
+  install.packages(pacotes[!pacotes %in% installed.packages()])
+}
+library(readxl)
+library(tidyverse)
+library(prophet)
+library(FactoMineR)
+library(factoextra)
+library(ggthemes)
+library(patchwork)
+library(lubridate)
+
+# 2. CARREGAMENTO E LIMPEZA
+caminho <- "C:/Users/mtank/Downloads/Nova pasta (17)/Tilápia.xlsx"
+dados <- read_excel(caminho)
+colnames(dados) <- c("ds", "Norte", "Oeste")
+dados$ds <- dmy(dados$ds)
+
+# --- ETAPA 1: EXPLORATÓRIA AVANÇADA ---
+# Visualização de Tendência e Distribuição
+p1 <- ggplot(dados, aes(x = ds)) +
+  geom_line(aes(y = Norte, color = "Norte PR"), linewidth = 1) +
+  geom_line(aes(y = Oeste, color = "Oeste PR"), linewidth = 1) +
+  scale_color_manual(values = c("#2E86AB", "#A23B72")) +
+  labs(title = "Série Histórica: Tilápia PR", y = "R$/KG", x = "Ano") +
+  theme_hc()
+
+p2 <- dados %>%
+  pivot_longer(cols = c(Norte, Oeste), names_to = "Regiao", values_to = "Preco") %>%
+  ggplot(aes(x = Preco, fill = Regiao)) +
+  geom_density(alpha = 0.5) +
+  labs(title = "Densidade de Preços") +
+  theme_hc()
+
+print(p1 / p2)
+
+# --- ETAPA 2: ANÁLISE DE CORRESPONDÊNCIA (CA) ---
+# Categorizamos os preços em decis para criar uma tabela de contingência rica
+dados_ca <- dados %>%
+  mutate(
+    Norte_Cat = cut(Norte, breaks=5, labels=c("N_Muito_Baixo", "N_Baixo", "N_Medio", "N_Alto", "N_Muito_Alto")),
+    Oeste_Cat = cut(Oeste, breaks=5, labels=c("O_Muito_Baixo", "O_Baixo", "O_Medio", "O_Alto", "O_Muito_Alto"))
+  )
+
+tabela_cont <- table(dados_ca$Norte_Cat, dados_ca$Oeste_Cat)
+res.ca <- CA(tabela_cont, graph = FALSE)
+
+# Mapa de Correspondência
+fviz_ca_biplot(res.ca, repel = TRUE) +
+  labs(title = "Correspondência de Níveis de Preço: Norte vs Oeste") +
+  theme_minimal()
+
+# --- ETAPA 3: MODELAGEM PREDITIVA (PROPHET) 2026-2027 ---
+
+# Função para modelar com Prophet
+predicao_prophet <- function(df_regiao, nome) {
+  # O Prophet exige colunas 'ds' (data) e 'y' (valor)
+  df_p <- df_regiao %>% select(ds, y = !!sym(nome))
+  
+  # Ajuste do modelo com Sazonalidade Anual forte
+  m <- prophet(df_p, yearly.seasonality = TRUE, weekly.seasonality = FALSE, daily.seasonality = FALSE)
+  
+  # Criar datas futuras até 31/12/2027
+  # Calculando a diferença em dias do último dado até o fim de 2027
+  futuro <- make_future_dataframe(m, periods = 104, freq = "week")
+  
+  forecast <- predict(m, futuro)
+  
+  # Plot do Prophet
+  p <- plot(m, forecast) + 
+    labs(title = paste("Predição Prophet 2026-2027:", nome), y = "Preço R$/KG", x = "Tempo") +
+    theme_minimal()
+  
+  # Componentes (Tendência e Sazonalidade)
+  comp <- prophet_plot_components(m, forecast)
+  
+  return(list(model = m, forecast = forecast, plot = p))
+}
+
+# Executando para ambas as regiões
+res_norte <- predicao_prophet(dados, "Norte")
+res_oeste <- predicao_prophet(dados, "Oeste")
+
+# Exibir os gráficos de predição
+print(res_norte$plot)
+print(res_oeste$plot)
+
+# --- ETAPA 4: EXTRAÇÃO DE RESULTADOS ---
+previsoes_2026_2027 <- res_norte$forecast %>%
+  filter(ds >= "2026-01-01") %>%
+  select(ds, Norte_Prev = yhat, Norte_Min = yhat_lower, Norte_Max = yhat_upper) %>%
+  left_join(
+    res_oeste$forecast %>% 
+      filter(ds >= "2026-01-01") %>%
+      select(ds, Oeste_Prev = yhat, Oeste_Min = yhat_lower, Oeste_Max = yhat_upper),
+    by = "ds"
+  )
+
+view(previsoes_2026_2027)
+write.csv(previsoes_2026_2027, "Previsao_Tilapia_FInal.csv", row.names = FALSE)
